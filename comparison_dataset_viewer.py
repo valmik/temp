@@ -913,16 +913,10 @@ def main():
     run_index = build_run_index(runs)
     theta_opts = _unique_sorted_grid(meta, "theta_grid")
     x_opts = _unique_sorted_grid(meta, "x_grid")
-    xdot_opts = _unique_sorted_grid(meta, "xdot_grid")
-    thd_opts = _unique_sorted_grid(meta, "thetadot_grid")
     if meta.get("theta_grid") is None and runs:
         theta_opts = sorted({round(float(r["init_theta"]), 10) for r in runs})
     if meta.get("x_grid") is None and runs:
         x_opts = sorted({round(float(r["init_x"]), 10) for r in runs})
-    if meta.get("xdot_grid") is None and runs:
-        xdot_opts = sorted({round(float(r.get("init_x_dot", 0.0)), 10) for r in runs})
-    if meta.get("thetadot_grid") is None and runs:
-        thd_opts = sorted({round(float(r.get("init_theta_dot", 0.0)), 10) for r in runs})
 
     def _fmt(v: float) -> str:
         return f"{v:.6g}"
@@ -943,20 +937,10 @@ def main():
             format_func=_fmt,
             value=x_opts[len(x_opts) // 2],
         )
-        xd_s = st.select_slider(
-            "ẋ (m/s)",
-            options=xdot_opts,
-            format_func=_fmt,
-            value=xdot_opts[len(xdot_opts) // 2],
-        )
-        thd_s = st.select_slider(
-            "θ̇ (rad/s)",
-            options=thd_opts,
-            format_func=_fmt,
-            value=thd_opts[len(thd_opts) // 2],
-        )
+        st.caption(r"Sweep assumes $\dot x = 0$, $\dot\theta = 0$ for run lookup.")
 
-    key = _quad_key(th_s, x_s, xd_s, thd_s)
+    # Velocity ICs not exposed in UI; index matches pickled runs at zero ẋ, θ̇ (typical sweep).
+    key = _quad_key(th_s, x_s, 0.0, 0.0)
     run = run_index.get(key)
 
     with col_left:
