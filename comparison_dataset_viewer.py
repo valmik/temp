@@ -4,11 +4,13 @@ Streamlit viewer for comparison sweep pickles (see comparison_dataset_batch.py).
 
 No safe-control-gym / comparison.py imports.
 
-Run:
-  cd rl_gain_scheduling
-  streamlit run comparison_dataset_viewer.py -- --pkl comparison_sweep_dataset_small.pkl
+Run (local):
+  streamlit run comparison_dataset_viewer.py -- --pkl /path/to/dataset.pkl
 
-Optional: set default pickle path in sidebar if the file is elsewhere.
+On Streamlit Cloud the repo path often has no bundled .pkl (or it exceeds Git limits).
+Use either:
+  • Sidebar file upload, or
+  • Secrets / env COMPARISON_DATASET_URL pointing to a direct-download URL for the pickle.
 """
 
 from __future__ import annotations
@@ -18,8 +20,11 @@ import hashlib
 import io
 import os
 import pickle
+import tempfile
 import threading
 import traceback
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -88,6 +93,44 @@ def parse_cli_pkl_path() -> Optional[str]:
 def load_payload(path: str) -> Dict[str, Any]:
     with open(path, "rb") as f:
         return pickle.load(f)
+
+
+def _dataset_secret_url(st_module: Any) -> Optional[str]:
+    v = os.environ.get("COMPARISON_DATASET_URL", "").strip()
+    if v:
+        return v
+    try:
+        u = st_module.secrets.get("COMPARISON_DATASET_URL")
+    except Exception:
+        return None
+    if u is None:
+        return None
+    s = str(u).strip()
+    return s or None
+
+
+def _write_upload_to_temp(data: bytes) -> Tuple[str, float, int]:
+    dest = os.path.join(tempfile.gettempdir(), "comparison_dataset_viewer_upload.pkl")
+    with open(dest, "wb") as f:
+        f.write(data)
+    st_info = os.stat(dest)
+    return dest, float(st_info.st_mtime), int(st_info.st_size)
+
+
+def _ensure_url_downloaded(url: str) -> Tuple[str, float, int]:
+    h = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+    dest = os.path.join(tempfile.gettempdir(), f"comparison_dataset_{h}.pkl")
+    if not os.path.isfile(dest) or os.path.getsize(dest) == 0:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "comparison-dataset-viewer/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            chunk = resp.read()
+        with open(dest, "wb") as f:
+            f.write(chunk)
+    st_info = os.stat(dest)
+    return dest, float(st_info.st_mtime), int(st_info.st_size)
 
 
 def compute_synced_cartpole_obs_for_run(
@@ -794,31 +837,69 @@ def main():
 
     default_pkl = Path(__file__).resolve().parent / "comparison_sweep_dataset_small.pkl"
     cli_pkl = parse_cli_pkl_path()
+    path_default = cli_pkl or (str(default_pkl) if default_pkl.is_file() else "")
 
     with st.sidebar:
         st.header("Data")
+        uploaded = st.file_uploader(
+            "Upload comparison .pkl",
+            type=["pkl"],
+            help="On Streamlit Cloud, use this or COMPARISON_DATASET_URL when the pickle is not in the repo.",
+        )
         path_in = st.text_input(
             "Pickle path",
-            value=cli_pkl or str(default_pkl),
-            help="Path to comparison sweep .pkl",
+            value=path_default,
+            help="Local filesystem path. On Cloud, often empty if you upload or use a URL.",
+        )
+        st.caption(
+            "Cloud: add secret **COMPARISON_DATASET_URL** (direct download link), "
+            "or use upload above."
         )
         pole_L = st.number_input("Pole length (m)", min_value=0.05, max_value=2.0, value=0.5, step=0.05)
 
-    path = path_in.strip()
-    if not path:
-        st.error("Set a pickle path.")
-        return
-
-    if not os.path.isfile(path):
-        st.error(f"File not found: {path}")
-        return
-
     @st.cache_resource(show_spinner=False)
-    def _cached_payload(p: str) -> Dict[str, Any]:
+    def _cached_payload(p: str, _ver: Tuple[float, int]) -> Dict[str, Any]:
         return load_payload(p)
 
+    path_resolved: Optional[str] = None
+    cache_ver: Optional[Tuple[float, int]] = None
+
+    if uploaded is not None:
+        path_resolved, mt, sz = _write_upload_to_temp(uploaded.getvalue())
+        cache_ver = (mt, sz)
+    else:
+        path_try = path_in.strip()
+        secret_url = _dataset_secret_url(st)
+        if path_try and os.path.isfile(path_try):
+            path_resolved = path_try
+            st_stat = os.stat(path_try)
+            cache_ver = (float(st_stat.st_mtime), int(st_stat.st_size))
+        elif secret_url:
+            try:
+                with st.spinner("Downloading dataset…"):
+                    path_resolved, mt, sz = _ensure_url_downloaded(secret_url)
+                cache_ver = (mt, sz)
+            except urllib.error.URLError as e:
+                st.error(f"Could not download dataset: {e}")
+                return
+            except OSError as e:
+                st.error(f"Could not save dataset: {e}")
+                return
+        elif path_try:
+            st.error(f"File not found: {path_try}")
+            return
+        else:
+            st.error(
+                "No dataset loaded. Upload a `.pkl`, set a valid **Pickle path**, "
+                "or configure **COMPARISON_DATASET_URL** (secret or environment variable)."
+            )
+            return
+
+    assert path_resolved is not None and cache_ver is not None
+    path = path_resolved
+
     try:
-        payload = _cached_payload(path)
+        payload = _cached_payload(path, cache_ver)
     except Exception as e:
         st.exception(e)
         return
