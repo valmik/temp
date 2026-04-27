@@ -109,8 +109,15 @@ def _dataset_secret_url(st_module: Any) -> Optional[str]:
     return s or None
 
 
-def _write_upload_to_temp(data: bytes) -> Tuple[str, float, int]:
-    dest = os.path.join(tempfile.gettempdir(), "comparison_dataset_viewer_upload.pkl")
+def _write_upload_to_slot(uf: Any, slot: int) -> Tuple[str, float, int]:
+    """Write one uploaded pickle to a stable temp name per slot + filename + size."""
+    raw_name = getattr(uf, "name", "upload.pkl") or "upload.pkl"
+    safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in raw_name)[:80]
+    data = uf.getvalue()
+    dest = os.path.join(
+        tempfile.gettempdir(),
+        f"comparison_dataset_viewer_up_{slot}_{safe}_{len(data)}.pkl",
+    )
     with open(dest, "wb") as f:
         f.write(data)
     st_info = os.stat(dest)
@@ -841,11 +848,30 @@ def main():
 
     with st.sidebar:
         st.header("Data")
-        uploaded = st.file_uploader(
+        uploaded_list = st.file_uploader(
             "Upload comparison .pkl",
             type=["pkl"],
-            help="On Streamlit Cloud, use this or COMPARISON_DATASET_URL when the pickle is not in the repo.",
+            accept_multiple_files=True,
+            help="One or more pickles; choose **Active upload** when you upload several. "
+            "On Cloud, you can also use COMPARISON_DATASET_URL.",
         )
+        active_upload_idx = 0
+        ulist = uploaded_list if uploaded_list else []
+        if len(ulist) > 1:
+
+            def _upload_label(j: int) -> str:
+                name = ulist[j].name
+                dup = sum(1 for u in ulist if u.name == name) > 1
+                return f"{name} (#{j + 1})" if dup else name
+
+            active_upload_idx = int(
+                st.selectbox(
+                    "Active upload",
+                    options=list(range(len(ulist))),
+                    format_func=_upload_label,
+                    key="comparison_viewer_active_upload",
+                )
+            )
         path_in = st.text_input(
             "Pickle path",
             value=path_default,
@@ -864,8 +890,9 @@ def main():
     path_resolved: Optional[str] = None
     cache_ver: Optional[Tuple[float, int]] = None
 
-    if uploaded is not None:
-        path_resolved, mt, sz = _write_upload_to_temp(uploaded.getvalue())
+    if ulist:
+        uf = ulist[active_upload_idx]
+        path_resolved, mt, sz = _write_upload_to_slot(uf, active_upload_idx)
         cache_ver = (mt, sz)
     else:
         path_try = path_in.strip()
